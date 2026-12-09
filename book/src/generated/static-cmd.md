@@ -303,6 +303,7 @@
 | `test_results` | Show retained test output | normal: `` <space>tr ``, select: `` <space>tr `` |
 | `test_locations` | Go to the source or test on a test output line, or pick one | normal: `` <space>tf ``, select: `` <space>tf `` |
 | `test_cancel` | Cancel the running test | normal: `` <space>tc ``, select: `` <space>tc `` |
+| `test_coverage` | Toggle collecting test coverage, and its gutter marks | normal: `` <space>to ``, select: `` <space>to `` |
 | `note_capture` | Capture a task or note about the code at the cursor into the project notes | normal: `` <space>nc ``, select: `` <space>nc `` |
 | `note_open` | Open the project notes file | normal: `` <space>nn ``, select: `` <space>nn `` |
 | `note_tasks` | Pick an open task of the project and go to its code | normal: `` <space>nt ``, select: `` <space>nt `` |

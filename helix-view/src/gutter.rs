@@ -32,6 +32,7 @@ impl GutterType {
             GutterType::LineNumbers => line_numbers(editor, doc, view, theme, is_focused),
             GutterType::Spacer => padding(editor, doc, view, theme, is_focused),
             GutterType::Diff => diff(editor, doc, view, theme, is_focused),
+            GutterType::Coverage => coverage(editor, doc, view, theme, is_focused),
         }
     }
 
@@ -41,6 +42,8 @@ impl GutterType {
             GutterType::LineNumbers => line_numbers_width(view, doc),
             GutterType::Spacer => 1,
             GutterType::Diff => 1,
+            // Only while there is something to show.
+            GutterType::Coverage => usize::from(doc.coverage.is_some()),
         }
     }
 }
@@ -190,6 +193,40 @@ pub fn diff<'doc>(
             }
 
             None
+        },
+    )
+}
+
+pub fn coverage<'doc>(
+    _editor: &'doc Editor,
+    doc: &'doc Document,
+    _view: &View,
+    theme: &Theme,
+    _is_focused: bool,
+) -> GutterFn<'doc> {
+    use crate::coverage::LineCoverage;
+    let Some(coverage) = doc.coverage.as_deref() else {
+        return Box::new(|_, _, _, _| None);
+    };
+    // Themes rarely define these: plain colours otherwise.
+    let style = |scope: &str, color: Color| {
+        theme
+            .try_get_exact(scope)
+            .unwrap_or_else(|| Style::default().fg(color))
+    };
+    let covered = style("ui.gutter.coverage.covered", Color::Green);
+    let partial = style("ui.gutter.coverage.partial", Color::Yellow);
+    let missed = style("ui.gutter.coverage.missed", Color::Red);
+
+    Box::new(
+        move |line: usize, _selected: bool, _first_visual_line: bool, out: &mut String| {
+            let style = match coverage.line(line)? {
+                LineCoverage::Covered => covered,
+                LineCoverage::Partial => partial,
+                LineCoverage::Missed => missed,
+            };
+            out.push('▐');
+            Some(style)
         },
     )
 }

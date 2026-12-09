@@ -85,6 +85,7 @@
 | `:test-results`, `:go-test-results` | Show retained output from the most recent test run. |
 | `:test-locations`, `:go-test-locations` | In test output, go to the source location or test on the cursor line. Elsewhere, pick a reported location or failed test. |
 | `:test-cancel`, `:go-test-cancel` | Cancel the running test. |
+| `:test-coverage` | Toggle collecting test coverage. Turning it off clears the coverage gutter. |
 | `:debug-start`, `:dbg` | Start a debug session from a given template with given parameters. |
 | `:debug-remote`, `:dbg-tcp` | Connect to a debug adapter by TCP address and start a debugging session from a given template with given parameters. |
 | `:debug-eval` | Evaluate expression in current debug context. |

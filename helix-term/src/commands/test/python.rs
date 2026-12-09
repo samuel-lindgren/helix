@@ -5,11 +5,13 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
 
 use helix_core::regex::Regex;
 use helix_view::{
+    coverage::FileCoverage,
     editor::{Action, PythonTestRun, PythonTestRunner as Runner, TestRun},
     DocumentId, Editor,
 };
@@ -21,9 +23,9 @@ use tokio::{
 };
 
 use super::{
-    check_idle, check_workspace_saved, execute, follow_launched, jump_to_location, pick_location,
-    start, start_in, Debugger, Execution, Leftovers, RunResult, SourceLocation, Started, Streams,
-    TRUNCATED,
+    check_idle, check_workspace_saved, coverage, execute, follow_launched, jump_to_location,
+    pick_location, start, start_in, Debugger, Execution, Leftovers, RunResult, SourceLocation,
+    Started, Streams, TRUNCATED,
 };
 use crate::{
     compositor,
@@ -502,13 +504,61 @@ pub(super) async fn run_launched(
     }
 }
 
+/// The project's interpreter, or with uv on the PATH, the interpreter of an
+/// environment that adds coverage.py to the project's. The project need not
+/// have coverage.py of its own.
+fn coverage_python(target: &PythonTestRun) -> Command {
+    let python = interpreter(&target.directory);
+    if !helix_stdx::env::binary_exists("uv") {
+        return Command::new(python);
+    }
+    // By name, uv can take an interpreter of its own instead.
+    let python = helix_stdx::env::which(&python).unwrap_or(python);
+    let mut command = Command::new("uv");
+    command
+        .args(["run", "--quiet", "--no-project", "--python"])
+        .arg(python)
+        .args(["--with", "coverage", "python"]);
+    command
+}
+
+/// Whether the project says what coverage.py measures.
+fn configures_coverage(root: &Path) -> bool {
+    let mentions = |file: &str, section: &str| {
+        std::fs::read_to_string(root.join(file)).is_ok_and(|text| text.contains(section))
+    };
+    root.join(".coveragerc").is_file()
+        || mentions("pyproject.toml", "[tool.coverage")
+        || mentions("setup.cfg", "[coverage:")
+        || mentions("tox.ini", "[coverage:")
+}
+
+/// The data file of a run with coverage, in its directory.
+const COVERAGE_DATA: &str = "coverage";
+
+/// Runs the tests; with a directory for its data, under coverage.py.
 pub(super) async fn run(
     target: &PythonTestRun,
     cancel: watch::Receiver<bool>,
     deadline: Duration,
+    coverage: Option<&Path>,
 ) -> RunResult {
     let python = interpreter(&target.directory);
-    let mut command = Command::new(&python);
+    let mut command = match coverage {
+        None => Command::new(&python),
+        Some(dir) => {
+            let mut command = coverage_python(target);
+            command
+                .args(["-m", "coverage", "run", "--data-file"])
+                .arg(dir.join(COVERAGE_DATA));
+            // Without a word from the project, the code the tests test,
+            // not the tests.
+            if !configures_coverage(&target.root) {
+                command.arg("--omit=*/tests/*,*/test_*.py,*/*_test.py,*/conftest.py");
+            }
+            command
+        }
+    };
     command
         .arg("-m")
         .arg(module(target.runner))
@@ -544,6 +594,40 @@ pub(super) async fn run(
         },
     }
 }
+
+/// What coverage.py collected in a run with coverage.
+pub(super) async fn coverage_report(
+    target: &PythonTestRun,
+    dir: &Path,
+) -> Result<HashMap<PathBuf, FileCoverage>, String> {
+    let data = dir.join(COVERAGE_DATA);
+    if !data.is_file() {
+        return Err("the tests did not finish".into());
+    }
+    let report = dir.join("coverage.json");
+    let mut command = coverage_python(target);
+    command
+        .args(["-m", "coverage", "json", "-q", "--data-file"])
+        .arg(&data)
+        .arg("-o")
+        .arg(&report)
+        .current_dir(&target.root)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(COVERAGE_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "the report took too long".to_owned())?
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stdout).into_owned()
+            + String::from_utf8_lossy(&output.stderr).as_ref();
+        return Err(message.trim().to_owned());
+    }
+    let report = std::fs::read_to_string(&report).map_err(|err| err.to_string())?;
+    coverage::python_report(&report, &target.root).map_err(|err| err.to_string())
+}
+
+const COVERAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The status of a finished run, read from the report at its end.
 fn outcome(target: &PythonTestRun, execution: Execution) -> RunResult {
@@ -1985,7 +2069,7 @@ class TestCalc:
             ..unittest_run(&["-v", "test_x"])
         };
         let (_tx, rx) = watch::channel(false);
-        let result = super::run(&run, rx, RUN_TIMEOUT).await;
+        let result = super::run(&run, rx, RUN_TIMEOUT, None).await;
         assert!(!result.success && !result.started);
         assert!(
             result.status.starts_with("COULD NOT START"),
@@ -2083,11 +2167,36 @@ class SlowTests(unittest.TestCase):
 
     pub(in crate::commands::test) async fn run_python(target: &PythonTestRun) -> RunResult {
         let (_tx, rx) = watch::channel(false);
-        run(target, rx, RUN_TIMEOUT).await
+        run(target, rx, RUN_TIMEOUT, None).await
     }
 
     fn report(result: &RunResult) -> String {
         format!("{}\n{}", result.status, result.output)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires uv (or coverage.py for python3) and python3 on PATH"]
+    async fn real_coverage_of_the_tested_code() {
+        use helix_view::coverage::LineCoverage;
+        let fixture = python_fixture();
+        let root = helix_stdx::path::canonicalize(fixture.path());
+        let project = Project::of(&root.join("src/shop"));
+        let target = directory_selection(&project, &root.join("src/shop"));
+        let data = tempfile::tempdir().unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let result = run(&target, rx, RUN_TIMEOUT, Some(data.path())).await;
+        assert!(result.success, "{}", report(&result));
+        let files = coverage_report(&target, data.path()).await.unwrap();
+        let cart = &files[&root.join("src/shop/cart.py")];
+        assert_eq!((cart.statements, cart.covered), (2, 2));
+        assert_eq!(cart.line(1), Some(LineCoverage::Covered));
+        // The tests themselves are left out.
+        assert!(
+            files
+                .keys()
+                .all(|file| !file.starts_with(root.join("src/shop/tests"))),
+            "{files:?}"
+        );
     }
 
     #[tokio::test]
@@ -2277,7 +2386,7 @@ class SlowTests(unittest.TestCase):
         };
         let target = selection(&project, &slow, None);
         let (tx, rx) = watch::channel(false);
-        let task = tokio::spawn(async move { run(&target, rx, RUN_TIMEOUT).await });
+        let task = tokio::spawn(async move { run(&target, rx, RUN_TIMEOUT, None).await });
         let pid_path = root.join("pid");
         tokio::time::timeout(Duration::from_secs(30), async {
             while std::fs::read_to_string(&pid_path).map_or(true, |pid| pid.is_empty()) {

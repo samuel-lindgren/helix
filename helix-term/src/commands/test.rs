@@ -27,6 +27,7 @@ use crate::{
     ui::{overlay::overlaid, Picker, PickerColumn},
 };
 
+mod coverage;
 pub(crate) mod dotnet;
 pub(crate) mod go;
 pub(crate) mod python;
@@ -73,6 +74,10 @@ pub fn test_locations(cx: &mut Context) {
 
 pub fn test_cancel(cx: &mut Context) {
     cancel(&mut compositor_context(cx));
+}
+
+pub fn test_coverage(cx: &mut Context) {
+    toggle_coverage(&mut compositor_context(cx));
 }
 
 // The names from when Go was the only language. Keymaps that bind them keep
@@ -304,6 +309,20 @@ fn start_in(editor: &mut Editor, target: TestRun, debugger: Option<Debugger>) {
         TestRun::Dotnet(run) => (dotnet::BUFFER_NAME, dotnet::header(run, debugger.is_some())),
         TestRun::Python(run) => (python::BUFFER_NAME, python::header(run, debugger.is_some())),
     };
+    // Not under a debugger, and .NET does not collect it.
+    let coverage = (editor.test_coverage
+        && debugger.is_none()
+        && matches!(target, TestRun::Go(_) | TestRun::Python(_)))
+    .then(tempfile::tempdir)
+    .and_then(Result::ok);
+    let header = match coverage {
+        // In front of the blank line that ends the header.
+        Some(_) => format!(
+            "{}Coverage: collected (Space t o: stop collecting)\n\n",
+            &header[..header.len() - 1]
+        ),
+        None => header,
+    };
     let id = result_buffer(editor, buffer_name);
     replace_output(editor, id, format!("{header}RUNNING\n"));
     editor.focus(origin);
@@ -314,9 +333,11 @@ fn start_in(editor: &mut Editor, target: TestRun, debugger: Option<Debugger>) {
         Some(_) => format!("Starting {} for the debugger…", target.name()),
         None => format!("Running {}…", target.name()),
     });
+    let started = std::time::SystemTime::now();
     crate::job::spawn_callback(async move {
+        let dir = coverage.as_ref().map(|dir| dir.path());
         let result = match &target {
-            TestRun::Go(run) => go::run(Path::new("go"), run, rx, go::RUN_TIMEOUT).await,
+            TestRun::Go(run) => go::run(Path::new("go"), run, rx, go::RUN_TIMEOUT, dir).await,
             TestRun::Dotnet(run) => {
                 let attach = debugger.map(|debugger| attach(debugger, target.clone()));
                 // Time at a breakpoint is not time the tests take.
@@ -331,9 +352,14 @@ fn start_in(editor: &mut Editor, target: TestRun, debugger: Option<Debugger>) {
                 Some(launched) => {
                     python::run_launched(run, launched.started, rx, DEBUG_TIMEOUT).await
                 }
-                None => python::run(run, rx, python::RUN_TIMEOUT).await,
+                None => python::run(run, rx, python::RUN_TIMEOUT, dir).await,
             },
         };
+        let coverage = match dir {
+            Some(dir) if result.started => Some(collect(&target, dir, started).await),
+            _ => None,
+        };
+        let workspace = target.workspace().to_owned();
         Ok(Callback::Editor(Box::new(move |editor| {
             editor.test_cancel = None;
             if let Some(adapter) = adapter.filter(|_| !result.started) {
@@ -350,7 +376,18 @@ fn start_in(editor: &mut Editor, target: TestRun, debugger: Option<Debugger>) {
             }
             // Closing the buffer explicitly discards it. Do not steal focus or
             // resurrect it when the process finishes.
-            replace_output(editor, id, format!("{header}{status}\n\n{}", result.output));
+            let mut output = result.output;
+            match coverage {
+                Some(Ok(coverage)) => {
+                    output.push_str(&coverage::summary(&coverage, &workspace));
+                    editor.set_coverage(coverage);
+                }
+                Some(Err(reason)) => {
+                    output.push_str(&format!("\nCOVERAGE: not collected: {reason}\n"));
+                }
+                None => {}
+            }
+            replace_output(editor, id, format!("{header}{status}\n\n{output}"));
             if result.success {
                 editor.set_status(format!("{status} (Space t r for output)"));
             } else {
@@ -360,6 +397,40 @@ fn start_in(editor: &mut Editor, target: TestRun, debugger: Option<Debugger>) {
             }
         })))
     });
+}
+
+/// What a run with coverage collected, from the files it left in `dir`.
+async fn collect(
+    target: &TestRun,
+    dir: &Path,
+    started: std::time::SystemTime,
+) -> Result<helix_view::coverage::Coverage, String> {
+    let files = match target {
+        TestRun::Go(run) => {
+            let profile = std::fs::read_to_string(dir.join(go::COVER_PROFILE))
+                .map_err(|_| "the tests did not finish".to_owned())?;
+            coverage::go_profile(&profile, &run.directory)
+        }
+        TestRun::Python(run) => python::coverage_report(run, dir).await?,
+        TestRun::Dotnet(_) => return Err(".NET runs do not collect it".into()),
+    };
+    if files.is_empty() {
+        return Err("no code ran".into());
+    }
+    Ok(coverage::collected(started, files))
+}
+
+/// Space t o: test runs collect coverage from now on, or no longer, and
+/// the marks of the last one go.
+pub(super) fn toggle_coverage(cx: &mut compositor::Context) {
+    let editor = &mut *cx.editor;
+    editor.test_coverage = !editor.test_coverage;
+    if editor.test_coverage {
+        editor.set_status("Test runs collect coverage (Go and Python)");
+    } else {
+        editor.clear_coverage();
+        editor.set_status("Test runs no longer collect coverage");
+    }
 }
 
 /// Given the id of a process that waits for a debugger.

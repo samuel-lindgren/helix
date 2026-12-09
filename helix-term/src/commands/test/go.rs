@@ -203,15 +203,26 @@ fn test_name(entry: &GoTestEntry) -> String {
     }
 }
 
+/// The cover profile of a run with coverage, in its directory.
+pub(super) const COVER_PROFILE: &str = "cover.out";
+
+/// Runs the tests; with a directory for it, writing a cover profile.
 pub(super) async fn run(
     program: &Path,
     target: &GoTestRun,
     cancel: watch::Receiver<bool>,
     deadline: Duration,
+    coverage: Option<&Path>,
 ) -> RunResult {
     let dir = &target.directory;
     let mut command = Command::new(program);
     command.args(["test", "-json", "-count=1", "-timeout=2m"]);
+    if let Some(coverage) = coverage {
+        command.arg(format!(
+            "-coverprofile={}",
+            coverage.join(COVER_PROFILE).display()
+        ));
+    }
     if let Some(pattern) = &target.run_pattern {
         command.args(["-run", pattern]);
     }
@@ -662,6 +673,7 @@ mod tests {
             &selection(dir.path(), &entry("TestFoo", None), None),
             rx,
             RUN_TIMEOUT,
+            None,
         )
         .await;
         assert!(!result.success);
@@ -710,6 +722,7 @@ func TestSlow(t *testing.T) {
             &selection(dir, entry, None),
             rx,
             RUN_TIMEOUT,
+            None,
         )
         .await
     }
@@ -750,6 +763,31 @@ func TestExternal(t *testing.T) {
     }
 
     #[tokio::test]
+    #[ignore = "requires Go on PATH; collects the coverage of a temporary package"]
+    async fn real_go_coverage() {
+        use helix_view::coverage::LineCoverage;
+        let fixture = package_fixture();
+        let dir = fixture.path().join("nested");
+        let cover = tempfile::tempdir().unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let target = package_selection(&dir);
+        let result = run(
+            Path::new("go"),
+            &target,
+            rx,
+            RUN_TIMEOUT,
+            Some(cover.path()),
+        )
+        .await;
+        assert!(result.success, "{}\n{}", result.status, result.output);
+        let profile = std::fs::read_to_string(cover.path().join(COVER_PROFILE)).unwrap();
+        let files = super::super::coverage::go_profile(&profile, &dir);
+        let sample = &files[&dir.join("sample.go")];
+        assert_eq!((sample.statements, sample.covered), (1, 1));
+        assert_eq!(sample.line(1), Some(LineCoverage::Covered));
+    }
+
+    #[tokio::test]
     #[ignore = "requires Go on PATH; checks package failure, skip and empty results"]
     async fn real_go_package_results() {
         let fixture = package_fixture();
@@ -766,7 +804,7 @@ func TestExternal(t *testing.T) {
                 std::fs::write(dir.join(file), format!("package {package}\nimport \"testing\"\nfunc TestResult(t *testing.T) {{ {body} }}\n")).unwrap();
             }
             let (_tx, rx) = watch::channel(false);
-            let result = run(Path::new("go"), &target, rx, RUN_TIMEOUT).await;
+            let result = run(Path::new("go"), &target, rx, RUN_TIMEOUT, None).await;
             assert!(
                 result.status.starts_with(expected),
                 "{}\n{}",
@@ -791,7 +829,7 @@ func TestExternal(t *testing.T) {
             std::fs::remove_file(dir.join(file)).unwrap();
         }
         let (_tx, rx) = watch::channel(false);
-        let result = run(Path::new("go"), &target, rx, RUN_TIMEOUT).await;
+        let result = run(Path::new("go"), &target, rx, RUN_TIMEOUT, None).await;
         assert!(result.status.starts_with("NOT RUN"), "{}", result.status);
         assert!(!result.success);
     }
@@ -859,6 +897,7 @@ func TestExternal(t *testing.T) {
                     } else {
                         Duration::from_secs(5)
                     },
+                    None,
                 )
                 .await
             });

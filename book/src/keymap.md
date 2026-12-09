@@ -365,9 +365,10 @@ view decides which. The tool must be on `PATH`.
 | `r` | Show retained test output | `test_results` |
 | `f` | Go to the source or test on an output line, or pick one | `test_locations` |
 | `c` | Cancel the current run | `test_cancel` |
+| `o` | Toggle collecting coverage; off clears its gutter marks | `test_coverage` |
 
 The corresponding typed commands are `:test`, `:test-nearest`, `:test-package`, `:test-last`,
-`:test-results`, `:test-locations`, and `:test-cancel`. The commands were named `go_test_…` and
+`:test-results`, `:test-locations`, `:test-cancel` and `:test-coverage`. The commands were named `go_test_…` and
 `:go-test…` before; those names still work.
 
 The output buffer (`[go-test]`, `[dotnet-test]` or `[python-test]`) opens in a split while the
@@ -376,6 +377,16 @@ result and test/build output after completion. Its contents remain available
 until the next run or until you close the buffer. Reported line numbers
 refer to the tested files on disk; save and rerun after further edits. Tests
 read saved files, so modified buffers in the workspace have to be saved first.
+
+While coverage is collected (`Space t o`), Go runs write a cover profile and
+Python runs go through coverage.py. With `uv` on `PATH`, uv adds coverage.py
+to the project's environment for the run, so the project does not need it.
+Without a coverage configuration of the project's own, Python test files are
+left out. The output ends in the total and each file's share of statements
+that ran, with the lines that did not, and the `coverage` gutter marks the
+lines of the files that ran: covered, partly covered (a branch not taken),
+missed. Editing a file clears its marks; the next run brings them back.
+Debugged runs and .NET runs do not collect coverage.
 
 In the output buffer, `Space t f` follows the cursor line into the source, in
 the split beside the output so the output stays visible: a source location
