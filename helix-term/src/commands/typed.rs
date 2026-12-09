@@ -3975,6 +3975,22 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "test-coverage",
+        aliases: &[],
+        doc: "Toggle collecting test coverage. Turning it off clears the coverage gutter.",
+        fun: |cx, _, event| {
+            if event == PromptEvent::Validate {
+                super::test::toggle_coverage(cx);
+            }
+            Ok(())
+        },
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
         name: "debug-start",
         aliases: &["dbg"],
         doc: "Start a debug session from a given template with given parameters.",

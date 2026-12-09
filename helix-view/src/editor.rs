@@ -1,6 +1,7 @@
 use crate::{
     annotations::diagnostics::{DiagnosticFilter, InlineDiagnosticsConfig},
     clipboard::ClipboardProvider,
+    coverage::Coverage,
     document::{
         DocumentOpenError, DocumentSavedEventFuture, DocumentSavedEventResult, Mode, SavePoint,
     },
@@ -833,6 +834,8 @@ pub enum GutterType {
     Spacer,
     /// Highlight local changes
     Diff,
+    /// Mark the lines that tests ran, or did not, while there is coverage
+    Coverage,
 }
 
 impl std::str::FromStr for GutterType {
@@ -844,8 +847,9 @@ impl std::str::FromStr for GutterType {
             "spacer" => Ok(Self::Spacer),
             "line-numbers" => Ok(Self::LineNumbers),
             "diff" => Ok(Self::Diff),
+            "coverage" => Ok(Self::Coverage),
             _ => anyhow::bail!(
-                "Gutter type can only be `diagnostics`, `spacer`, `line-numbers` or `diff`."
+                "Gutter type can only be `diagnostics`, `spacer`, `line-numbers`, `diff` or `coverage`."
             ),
         }
     }
@@ -1336,6 +1340,10 @@ pub struct Editor {
     pub test_last_run: Option<TestRun>,
     /// A debugged test run that waits for its adapter to start the program.
     pub test_terminal: Option<TestTerminal>,
+    /// Whether test runs collect coverage.
+    pub test_coverage: bool,
+    /// The coverage of the latest run that collected it.
+    pub coverage: Option<Coverage>,
 
     pub debug_adapters: dap::registry::Registry,
     pub breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
@@ -1506,6 +1514,8 @@ impl Editor {
             test_cancel_reason: None,
             test_last_run: None,
             test_terminal: None,
+            test_coverage: false,
+            coverage: None,
             debug_adapters: dap::registry::Registry::new(),
             breakpoints: HashMap::new(),
             last_debug_launch: None,
@@ -2248,6 +2258,25 @@ impl Editor {
         Ok(doc_id)
     }
 
+    /// Marks the lines of the open files that the coverage has, in place of
+    /// the marks of an earlier run.
+    pub fn set_coverage(&mut self, coverage: Coverage) {
+        for doc in self.documents.values_mut() {
+            doc.coverage = doc
+                .path()
+                .filter(|_| !doc.is_modified())
+                .and_then(|path| coverage.of(path));
+        }
+        self.coverage = Some(coverage);
+    }
+
+    pub fn clear_coverage(&mut self) {
+        for doc in self.documents.values_mut() {
+            doc.coverage = None;
+        }
+        self.coverage = None;
+    }
+
     pub fn document_id_by_path(&self, path: &Path) -> Option<DocumentId> {
         self.document_by_path(path).map(|doc| doc.id)
     }
@@ -2281,6 +2310,10 @@ impl Editor {
                 }
             }
             doc.set_version_control_head(self.diff_providers.get_current_head_name(&path));
+            doc.coverage = self
+                .coverage
+                .as_ref()
+                .and_then(|coverage| coverage.of(&path));
 
             let id = self.new_document(doc);
             self.launch_language_servers(id);

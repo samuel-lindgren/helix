@@ -259,6 +259,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "r" => test_results,
                 "f" => test_locations,
                 "c" => test_cancel,
+                "o" => test_coverage,
             },
             "n" => { "Notes"
                 "c" => note_capture,

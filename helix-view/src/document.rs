@@ -1,3 +1,4 @@
+use crate::coverage::FileCoverage;
 use anyhow::{anyhow, bail, Error};
 use arc_swap::access::DynAccess;
 use arc_swap::ArcSwap;
@@ -203,6 +204,9 @@ pub struct Document {
     pub(crate) modified_since_accessed: bool,
 
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// What the latest test run with coverage ran of this file. An edit
+    /// clears it: the lines would no longer be the ones that ran.
+    pub coverage: Option<Arc<FileCoverage>>,
     pub(crate) language_servers: HashMap<LanguageServerName, Arc<Client>>,
 
     diff_handle: Option<DiffHandle>,
@@ -745,6 +749,7 @@ impl Document {
             config,
             version_control_head: None,
             focused_at: std::time::Instant::now(),
+            coverage: None,
             readonly: false,
             jump_labels: HashMap::new(),
             color_swatches: None,
@@ -1424,6 +1429,9 @@ impl Document {
         let changes = transaction.changes();
         if !changes.apply(&mut self.text) {
             return false;
+        }
+        if !changes.is_empty() {
+            self.coverage = None;
         }
 
         if changes.is_empty() {

@@ -308,6 +308,9 @@ These scopes are used for theming the editor interface:
 | `ui.debug.active`                 | Indicator for the line at which debugging execution is paused at, found in the gutter          |
 | `ui.gutter`                       | Gutter                                                                                         |
 | `ui.gutter.selected`              | Gutter for the line the cursor is on                                                           |
+| `ui.gutter.coverage.covered`      | Coverage gutter: a line the tests ran                                                          |
+| `ui.gutter.coverage.partial`      | Coverage gutter: a line the tests partly ran, or a branch not taken                            |
+| `ui.gutter.coverage.missed`       | Coverage gutter: a line the tests did not run                                                  |
 | `ui.linenr`                       | Line numbers                                                                                   |
 | `ui.linenr.selected`              | Line number for the line the cursor is on                                                      |
 | `ui.statusline`                   | Statusline                                                                                     |
