@@ -504,12 +504,24 @@ pub(super) async fn run_launched(
     }
 }
 
-/// The project's interpreter, or with uv on the PATH, the interpreter of an
-/// environment that adds coverage.py to the project's. The project need not
-/// have coverage.py of its own.
-fn coverage_python(target: &PythonTestRun) -> Command {
+/// The project's interpreter when it has coverage.py, else, with uv on the
+/// PATH, the interpreter of an environment that adds coverage.py to the
+/// project's. uv may have to download coverage.py for that; the project's
+/// own needs no network.
+async fn coverage_python(target: &PythonTestRun) -> Command {
     let python = interpreter(&target.directory);
-    if !helix_stdx::env::binary_exists("uv") {
+    let mut check = Command::new(&python);
+    check
+        .args(["-c", "import coverage"])
+        .current_dir(&target.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let has_coverage = tokio::time::timeout(COVERAGE_TIMEOUT, check.status())
+        .await
+        .is_ok_and(|status| status.is_ok_and(|status| status.success()));
+    if has_coverage || !helix_stdx::env::binary_exists("uv") {
         return Command::new(python);
     }
     // By name, uv can take an interpreter of its own instead.
@@ -547,7 +559,7 @@ pub(super) async fn run(
     let mut command = match coverage {
         None => Command::new(&python),
         Some(dir) => {
-            let mut command = coverage_python(target);
+            let mut command = coverage_python(target).await;
             command
                 .args(["-m", "coverage", "run", "--data-file"])
                 .arg(dir.join(COVERAGE_DATA));
@@ -605,7 +617,7 @@ pub(super) async fn coverage_report(
         return Err("the tests did not finish".into());
     }
     let report = dir.join("coverage.json");
-    let mut command = coverage_python(target);
+    let mut command = coverage_python(target).await;
     command
         .args(["-m", "coverage", "json", "-q", "--data-file"])
         .arg(&data)

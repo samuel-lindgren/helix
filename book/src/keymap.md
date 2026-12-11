@@ -379,8 +379,9 @@ refer to the tested files on disk; save and rerun after further edits. Tests
 read saved files, so modified buffers in the workspace have to be saved first.
 
 While coverage is collected (`Space t o`), Go runs write a cover profile and
-Python runs go through coverage.py. With `uv` on `PATH`, uv adds coverage.py
-to the project's environment for the run, so the project does not need it.
+Python runs go through coverage.py: the project's own when its interpreter
+has it, which needs no network; else, with `uv` on `PATH`, uv adds
+coverage.py to the project's environment for the run.
 Without a coverage configuration of the project's own, Python test files are
 left out. The output ends in the total and each file's share of statements
 that ran, with the lines that did not, and the `coverage` gutter marks the
